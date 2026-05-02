@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="author" content="www.dainiak.com">
+    <meta name="description" content="Convert between Markdown and HTML in your browser. Paste rich text from anywhere and see clean Markdown instantly.">
+
+    <title>Markdown ⇄ HTML</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" integrity="sha512-2bBQCjcnw658Lho4nlXJcc6WkV/UxpE/sAokbXPxQNGqmNdQrWqtw26Ns9kFF/yG792pKR1Sx8/Y1Lf1XN4GKA==" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css" integrity="sha512-Kc323vGBEqzTmouAECnVceyQqyqdsSiqLQISBL29aUW4U/M7pSPA/gEUZQqv1cwx4OnYxTxve5UMg5GT6L4JJg==" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link rel="stylesheet" href="src/styles.css">
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.min.js" integrity="sha512-nKXmKvJyiGQy343jatQlzDprflyB5c+tKCzGP3Uq67v+lmzfnZUi/ZT+fc6ITZfSC5HhaBKUIvr/nTLCV+7F+Q==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.43.3/ace.min.js" integrity="sha512-BHJlu9vUXVrcxhRwbBdNv3uTsbscp8pp3LJ5z/sw9nBJUegkNlkcZnvODRgynJWhXMCsVUGZlFuzTrr5I2X3sQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js" integrity="sha512-g2TeAWw5GPnX7z0Kn8nFbYfeHcvAu/tx6d6mrLe/90mkCxO+RcptyYpksUz35EO337F83bZwcmUyHiHamspkfg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+</head>
+<body>
+<div id="main" class="container-fluid pt-2 d-flex flex-column" style="height: 100dvh;">
+    <header class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <h5 class="m-0 me-auto">
+            <i class="fa-brands fa-markdown me-1"></i>
+            Markdown ⇄ HTML
+        </h5>
+
+        <div class="btn-group btn-group-sm" role="group" aria-label="Quick actions">
+            <button id="paste-rich" class="btn btn-outline-primary" title="Read rich text from clipboard and put it in the HTML pane">
+                <i class="fa-regular fa-clipboard"></i> Paste rich text
+            </button>
+            <button id="swap" class="btn btn-outline-secondary" title="Swap panes">
+                <i class="fa-solid fa-right-left"></i>
+            </button>
+            <button id="clear" class="btn btn-outline-secondary" title="Clear both panes">
+                <i class="fa-regular fa-trash-can"></i>
+            </button>
+        </div>
+
+        <a id="sharing-link" href="#" class="btn btn-sm btn-outline-secondary" title="Permalink to current view">
+            <i class="fa-solid fa-link"></i> Link
+        </a>
+        <button id="copy-link" class="btn btn-sm btn-outline-secondary" title="Copy permalink">
+            <i id="copy-icon" class="fa-regular fa-clipboard"></i>
+            <i id="copied-icon" class="fa-solid fa-check d-none"></i>
+        </button>
+    </header>
+
+    <details id="options" class="mb-2 small">
+        <summary class="text-secondary user-select-none">Conversion options</summary>
+        <div class="d-flex flex-wrap gap-3 mt-2">
+            <fieldset class="border rounded px-3 py-2">
+                <legend class="float-none w-auto px-1 small text-secondary">Markdown → HTML</legend>
+                <div class="d-flex flex-wrap gap-3">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-html" checked>
+                        <label class="form-check-label" for="opt-html">html</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-linkify" checked>
+                        <label class="form-check-label" for="opt-linkify">linkify</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-typographer" checked>
+                        <label class="form-check-label" for="opt-typographer">typographer</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-breaks">
+                        <label class="form-check-label" for="opt-breaks">breaks</label>
+                    </div>
+                </div>
+            </fieldset>
+
+            <fieldset class="border rounded px-3 py-2">
+                <legend class="float-none w-auto px-1 small text-secondary">Cleanup</legend>
+                <div class="d-flex flex-wrap gap-3">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-strip-word" checked>
+                        <label class="form-check-label" for="opt-strip-word" title="Remove MSO classes/styles, namespaced tags, conditional comments, Word stylesheets">Strip Word/Office junk</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-remove-images">
+                        <label class="form-check-label" for="opt-remove-images">Remove images</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-strip-styles">
+                        <label class="form-check-label" for="opt-strip-styles">Strip inline styles</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-strip-class-id">
+                        <label class="form-check-label" for="opt-strip-class-id">Strip class &amp; id</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="opt-drop-empty-p" checked>
+                        <label class="form-check-label" for="opt-drop-empty-p">Drop empty paragraphs</label>
+                    </div>
+                </div>
+            </fieldset>
+
+            <fieldset class="border rounded px-3 py-2">
+                <legend class="float-none w-auto px-1 small text-secondary">HTML → Markdown</legend>
+                <div class="d-flex flex-wrap gap-3 align-items-center">
+                    <label class="d-flex align-items-center gap-1">
+                        Heading
+                        <select id="opt-heading-style" class="form-select form-select-sm">
+                            <option value="atx" selected># ATX</option>
+                            <option value="setext">Setext</option>
+                        </select>
+                    </label>
+                    <label class="d-flex align-items-center gap-1">
+                        Bullet
+                        <select id="opt-bullet" class="form-select form-select-sm">
+                            <option value="-" selected>-</option>
+                            <option value="*">*</option>
+                            <option value="+">+</option>
+                        </select>
+                    </label>
+                    <label class="d-flex align-items-center gap-1">
+                        Code
+                        <select id="opt-code-block" class="form-select form-select-sm">
+                            <option value="fenced" selected>fenced</option>
+                            <option value="indented">indented</option>
+                        </select>
+                    </label>
+                    <label class="d-flex align-items-center gap-1">
+                        Emphasis
+                        <select id="opt-em" class="form-select form-select-sm">
+                            <option value="_" selected>_em_</option>
+                            <option value="*">*em*</option>
+                        </select>
+                    </label>
+                </div>
+            </fieldset>
+        </div>
+    </details>
+
+    <div class="row gx-2 flex-fill" style="min-height: 0;">
+        <div class="col-md-6 d-flex flex-column" style="min-height: 0;">
+            <div class="d-flex align-items-center mb-1">
+                <strong class="me-auto"><i class="fa-brands fa-markdown me-1"></i>Markdown</strong>
+                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="markdown" title="Copy Markdown">
+                    <i class="fa-regular fa-clipboard"></i>
+                </button>
+            </div>
+            <div id="markdown" class="editor"></div>
+        </div>
+        <div class="col-md-6 d-flex flex-column" style="min-height: 0;">
+            <div class="d-flex align-items-center mb-1">
+                <strong class="me-auto"><i class="fa-brands fa-html5 me-1"></i>HTML</strong>
+                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="html" title="Copy HTML">
+                    <i class="fa-regular fa-clipboard"></i>
+                </button>
+            </div>
+            <div id="html" class="editor"></div>
+        </div>
+    </div>
+</div>
+
+<script type="module" src="./src/loader.js"></script>
+</body>
+</html>

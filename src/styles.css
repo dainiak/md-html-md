@@ -1,0 +1,42 @@
+html,
+body {
+	height: 100%;
+	overflow: hidden;
+}
+
+.editor {
+	border: 1px solid #6c757d;
+	border-radius: 4px;
+	overflow-y: auto;
+	scrollbar-width: thin;
+	flex: 1;
+}
+
+.copy-btn {
+	width: 28px;
+	height: 28px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.copy-btn.copied {
+	color: var(--bs-success);
+}
+
+#options summary {
+	cursor: pointer;
+	outline: none;
+}
+
+#options summary:hover {
+	color: var(--bs-primary);
+}
+
+#options fieldset {
+	min-width: 0;
+}
+
+[data-bs-theme="dark"] .editor {
+	border-color: #495057;
+}
