@@ -342,6 +342,16 @@ function main() {
 		debouncedFromMd();
 	});
 
+	document.getElementById("regen-from-md").addEventListener("click", () => {
+		lastEdited = "markdown";
+		renderMarkdownToHtml();
+	});
+
+	document.getElementById("regen-from-html").addEventListener("click", () => {
+		lastEdited = "html";
+		renderHtmlToMarkdown();
+	});
+
 	document.getElementById("clear").addEventListener("click", () => {
 		suppressChangeHandler = true;
 		mdEditor.getSession().setValue("");
