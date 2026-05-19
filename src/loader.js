@@ -38,6 +38,7 @@ const STORAGE_KEYS = {
 	theme: "md-html-md.theme",
 	htmlView: "md-html-md.htmlView",
 	mobilePane: "md-html-md.mobilePane",
+	scrollSync: "md-html-md.scrollSync",
 };
 
 const MAX_SHARE_URL_LENGTH = 16384;
@@ -52,6 +53,12 @@ let suppressChangeHandler = false;
 let lastEdited = "markdown";
 let htmlView = "source";
 let themeMode = "auto";
+let scrollSyncEnabled = true;
+// The pane currently being driven by sync. Its own scroll events — the echo
+// from setScrollTop and the asynchronous clamp ACE emits a frame later — are
+// ignored so the pane the user is actually scrolling is never dragged back.
+let scrollSyncFollower = null;
+let scrollSyncReleaseId = 0;
 
 const SAMPLE_MARKDOWN = [
 	"# Markdown ⇄ HTML",
@@ -130,11 +137,26 @@ function setEditorValue(editor, value) {
 	const session = editor.getSession();
 	if (session.getValue() === value) return;
 	suppressChangeHandler = true;
+	// setValue resets this pane's scroll to the top; treat it as the follower
+	// so that reset (and the clamp on the next render) is not echoed back.
+	if (scrollSyncEnabled) scrollSyncFollower = editor;
 	const cursor = editor.getCursorPosition();
 	session.setValue(value, -1);
 	editor.moveCursorToPosition(cursor);
 	editor.clearSelection();
 	suppressChangeHandler = false;
+	invalidateAnchors();
+	if (scrollSyncEnabled) {
+		const source = editor === mdEditor ? htmlEditor : mdEditor;
+		const id = ++scrollSyncReleaseId;
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				if (id !== scrollSyncReleaseId) return;
+				scrollSyncFollower = null;
+				syncScroll(source, editor);
+			});
+		});
+	}
 }
 
 function renderMarkdownToHtml() {
@@ -195,6 +217,10 @@ function persistNow() {
 		localStorage.setItem(STORAGE_KEYS.options, JSON.stringify(getOptions()));
 		localStorage.setItem(STORAGE_KEYS.theme, themeMode);
 		localStorage.setItem(STORAGE_KEYS.htmlView, htmlView);
+		localStorage.setItem(
+			STORAGE_KEYS.scrollSync,
+			scrollSyncEnabled ? "1" : "0",
+		);
 	} catch (_) {}
 }
 
@@ -286,6 +312,15 @@ function setHtmlView(view) {
 		source.classList.remove("d-none");
 		previewBtn.classList.remove("active");
 		sourceBtn.classList.add("active");
+		// The HTML editor was hidden while the preview drove the sync; restore
+		// its layout and bring its scroll position back in line with Markdown.
+		if (scrollSyncEnabled) {
+			requestAnimationFrame(() => {
+				htmlEditor.resize();
+				scrollSyncFollower = null;
+				syncScroll(mdEditor, htmlEditor);
+			});
+		}
 	}
 	schedulePersist();
 }
@@ -632,6 +667,344 @@ function triggerDownload(target) {
 	}
 }
 
+// --- Synchronized scrolling (landmark-anchored) ---
+//
+// The two panes hold the same document in two serializations of differing
+// length, so a proportional scrollTop sync is meaningless. Instead we match
+// shared landmarks — headings — between the buffers and piecewise-linearly
+// interpolate scroll position between consecutive anchor pairs. The right pane
+// may be the HTML source editor or the rendered preview iframe; the Markdown
+// side is always document rows, the other side rows or pixel offsets.
+
+let anchorCache = null;
+
+function invalidateAnchors() {
+	anchorCache = null;
+}
+
+function normalizeHeadingKey(text) {
+	return text
+		.replace(/<[^>]+>/g, " ")
+		.replace(/&[a-z#0-9]+;/gi, " ")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, " ")
+		.trim();
+}
+
+function extractMarkdownHeadings(text) {
+	const lines = text.split("\n");
+	const heads = [];
+	let inFence = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (/^\s*(```|~~~)/.test(line)) {
+			inFence = !inFence;
+			continue;
+		}
+		if (inFence) continue;
+		const atx = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+		if (atx) {
+			heads.push({ line: i, key: normalizeHeadingKey(atx[1]) });
+			continue;
+		}
+		// Setext heading: a non-blank line followed by an underline of = or -.
+		if (
+			i > 0 &&
+			/^\s{0,3}(=+|-+)\s*$/.test(line) &&
+			lines[i - 1].trim() !== "" &&
+			!/^\s{0,3}#/.test(lines[i - 1])
+		) {
+			heads.push({ line: i - 1, key: normalizeHeadingKey(lines[i - 1]) });
+		}
+	}
+	return heads;
+}
+
+function extractHtmlHeadings(text) {
+	const heads = [];
+	const re = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
+	for (const m of text.matchAll(re)) {
+		const line = text.slice(0, m.index).split("\n").length - 1;
+		heads.push({ line, key: normalizeHeadingKey(m[2]) });
+	}
+	return heads;
+}
+
+// Greedy in-order match with a small lookahead, so transient divergence
+// (mid-edit, before the debounced reconvert lands) resyncs instead of
+// pairing every heading off by one.
+function matchHeadings(mdHeads, htmlHeads) {
+	const pairs = [];
+	const LOOKAHEAD = 6;
+	let i = 0;
+	let j = 0;
+	while (i < mdHeads.length && j < htmlHeads.length) {
+		const mk = mdHeads[i].key;
+		const hk = htmlHeads[j].key;
+		if (mk !== "" && mk === hk) {
+			pairs.push({ a: mdHeads[i], b: htmlHeads[j] });
+			i++;
+			j++;
+			continue;
+		}
+		let jHit = -1;
+		for (
+			let k = j + 1;
+			k < Math.min(htmlHeads.length, j + 1 + LOOKAHEAD);
+			k++
+		) {
+			if (mk !== "" && htmlHeads[k].key === mk) {
+				jHit = k;
+				break;
+			}
+		}
+		let iHit = -1;
+		for (let k = i + 1; k < Math.min(mdHeads.length, i + 1 + LOOKAHEAD); k++) {
+			if (hk !== "" && mdHeads[k].key === hk) {
+				iHit = k;
+				break;
+			}
+		}
+		if (jHit !== -1 && (iHit === -1 || jHit - j <= iHit - i)) {
+			j = jHit;
+		} else if (iHit !== -1) {
+			i = iHit;
+		} else {
+			i++;
+			j++;
+		}
+	}
+	return pairs;
+}
+
+// Builds a strictly-increasing anchor list out of matched heading pairs,
+// bracketed by a (0, 0) head and an end anchor. `read` extracts the
+// coordinate (a document row, or a pixel offset) from each heading object.
+function buildAnchors(
+	mdHeads,
+	otherHeads,
+	otherKey,
+	readOther,
+	mdEnd,
+	otherEnd,
+) {
+	const anchors = [{ md: 0, [otherKey]: 0 }];
+	for (const { a, b } of matchHeadings(mdHeads, otherHeads)) {
+		const prev = anchors[anchors.length - 1];
+		const other = readOther(b);
+		if (a.line > prev.md && other > prev[otherKey]) {
+			anchors.push({ md: a.line, [otherKey]: other });
+		}
+	}
+	const tail = anchors[anchors.length - 1];
+	if (mdEnd > tail.md && otherEnd > tail[otherKey]) {
+		anchors.push({ md: mdEnd, [otherKey]: otherEnd });
+	}
+	if (anchors.length < 2) {
+		anchors.push({ md: tail.md + 1, [otherKey]: tail[otherKey] + 1 });
+	}
+	return anchors;
+}
+
+// Editor↔editor anchor pairs: document rows, bracketed by (0, 0) and
+// (lastRow, lastRow). Cached; invalidated on either pane's edit.
+function getScrollAnchors() {
+	if (anchorCache) return anchorCache;
+	const mdHeads = extractMarkdownHeadings(mdEditor.getSession().getValue());
+	const htmlHeads = extractHtmlHeadings(htmlEditor.getSession().getValue());
+	anchorCache = buildAnchors(
+		mdHeads,
+		htmlHeads,
+		"html",
+		(h) => h.line,
+		mdEditor.getSession().getLength() - 1,
+		htmlEditor.getSession().getLength() - 1,
+	);
+	return anchorCache;
+}
+
+// Markdown↔preview anchor pairs: a document row on the Markdown side, an
+// absolute pixel offset on the preview side. Recomputed each call — the
+// preview reflows on resize/reload, so a cache would go stale silently.
+function getPreviewAnchors() {
+	const iframe = document.getElementById("html-preview");
+	const win = iframe.contentWindow;
+	const doc = iframe.contentDocument;
+	if (!win || !doc?.body) return null;
+	const mdHeads = extractMarkdownHeadings(mdEditor.getSession().getValue());
+	const previewHeads = [];
+	for (const el of doc.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+		previewHeads.push({
+			y: el.getBoundingClientRect().top + win.scrollY,
+			key: normalizeHeadingKey(el.textContent),
+		});
+	}
+	const maxY = Math.max(0, doc.documentElement.scrollHeight - win.innerHeight);
+	return buildAnchors(
+		mdHeads,
+		previewHeads,
+		"y",
+		(h) => h.y,
+		mdEditor.getSession().getLength() - 1,
+		maxY,
+	);
+}
+
+// Piecewise-linear map of `value` from one anchor coordinate to the other.
+function interpolateAnchors(anchors, value, fromKey, toKey) {
+	let i = 0;
+	while (i < anchors.length - 2 && anchors[i + 1][fromKey] <= value) i++;
+	const a = anchors[i];
+	const b = anchors[i + 1];
+	const span = b[fromKey] - a[fromKey];
+	const t = span > 0 ? (value - a[fromKey]) / span : 0;
+	return a[toKey] + t * (b[toKey] - a[toKey]);
+}
+
+// Keep ignoring the follower's scroll echoes until the render settles. The
+// generation id releases the follower two frames after the *last* drive, not
+// the first, so continuous scrolling does not prematurely re-arm sync.
+function scheduleFollowerRelease() {
+	const id = ++scrollSyncReleaseId;
+	requestAnimationFrame(() => {
+		requestAnimationFrame(() => {
+			if (id === scrollSyncReleaseId) scrollSyncFollower = null;
+		});
+	});
+}
+
+// Fractional document row currently at the top of the viewport. Goes through
+// screen rows so soft-wrapped lines are accounted for.
+function scrollTopToDocRow(editor) {
+	const session = editor.getSession();
+	const lineHeight = editor.renderer.lineHeight;
+	const screenRow = session.getScrollTop() / lineHeight;
+	const base = Math.floor(screenRow);
+	const frac = screenRow - base;
+	const r0 = session.screenToDocumentPosition(base, 0).row;
+	const r1 = session.screenToDocumentPosition(base + 1, 0).row;
+	return r0 + frac * (r1 - r0);
+}
+
+function docRowToScrollTop(editor, docRow) {
+	const session = editor.getSession();
+	const lineHeight = editor.renderer.lineHeight;
+	const base = Math.floor(docRow);
+	const frac = docRow - base;
+	const s0 = session.documentToScreenRow(base, 0);
+	const s1 = session.documentToScreenRow(base + 1, 0);
+	return (s0 + frac * (s1 - s0)) * lineHeight;
+}
+
+// Editor↔editor sync. `from`/`to` are ACE editors. The follower's own scroll
+// events (the setScrollTop echo and the clamp ACE emits a frame later when the
+// follower is the shorter pane) are ignored, so the pane the user is scrolling
+// stays the master and reaches its end.
+function syncScroll(from, to) {
+	if (!scrollSyncEnabled || from === scrollSyncFollower) return;
+	if (!from.renderer.lineHeight || !to.renderer.lineHeight) return;
+	const fromKey = from === mdEditor ? "md" : "html";
+	const toKey = fromKey === "md" ? "html" : "md";
+	const dstRow = interpolateAnchors(
+		getScrollAnchors(),
+		scrollTopToDocRow(from),
+		fromKey,
+		toKey,
+	);
+	const y = Math.max(0, docRowToScrollTop(to, dstRow));
+	// Threshold damps the residual feedback from the non-invertible mapping.
+	if (Math.abs(y - to.getSession().getScrollTop()) < 2) return;
+	scrollSyncFollower = to;
+	to.getSession().setScrollTop(y);
+	scheduleFollowerRelease();
+}
+
+// Markdown editor → preview iframe.
+function syncMdToPreview() {
+	if (!scrollSyncEnabled || mdEditor === scrollSyncFollower) return;
+	if (!mdEditor.renderer.lineHeight) return;
+	const iframe = document.getElementById("html-preview");
+	const win = iframe.contentWindow;
+	if (!win) return;
+	const anchors = getPreviewAnchors();
+	if (!anchors) return;
+	const y = Math.max(
+		0,
+		interpolateAnchors(anchors, scrollTopToDocRow(mdEditor), "md", "y"),
+	);
+	if (Math.abs(y - win.scrollY) < 2) return;
+	scrollSyncFollower = iframe;
+	win.scrollTo(0, y);
+	scheduleFollowerRelease();
+}
+
+// Preview iframe → Markdown editor.
+function syncPreviewToMd() {
+	if (!scrollSyncEnabled) return;
+	const iframe = document.getElementById("html-preview");
+	if (iframe === scrollSyncFollower || !mdEditor.renderer.lineHeight) return;
+	const win = iframe.contentWindow;
+	if (!win) return;
+	const anchors = getPreviewAnchors();
+	if (!anchors) return;
+	const dstRow = interpolateAnchors(anchors, win.scrollY, "y", "md");
+	const y = Math.max(0, docRowToScrollTop(mdEditor, dstRow));
+	if (Math.abs(y - mdEditor.getSession().getScrollTop()) < 2) return;
+	scrollSyncFollower = mdEditor;
+	mdEditor.getSession().setScrollTop(y);
+	scheduleFollowerRelease();
+}
+
+function setupScrollSync() {
+	mdEditor.getSession().on("changeScrollTop", () => {
+		if (htmlView === "preview") syncMdToPreview();
+		else syncScroll(mdEditor, htmlEditor);
+	});
+	htmlEditor.getSession().on("changeScrollTop", () => {
+		if (htmlView !== "preview") syncScroll(htmlEditor, mdEditor);
+	});
+	mdEditor.getSession().on("change", invalidateAnchors);
+	htmlEditor.getSession().on("change", invalidateAnchors);
+
+	// The preview iframe reloads its document on every srcdoc update, so its
+	// scroll listener must be (re)attached on each load.
+	const iframe = document.getElementById("html-preview");
+	iframe.addEventListener("load", () => {
+		const win = iframe.contentWindow;
+		if (!win) return;
+		win.addEventListener(
+			"scroll",
+			() => {
+				if (htmlView === "preview") syncPreviewToMd();
+			},
+			{ passive: true },
+		);
+		if (htmlView === "preview" && scrollSyncEnabled) {
+			requestAnimationFrame(syncMdToPreview);
+		}
+	});
+}
+
+function applyScrollSyncButton() {
+	const btn = document.getElementById("scroll-sync-toggle");
+	if (!btn) return;
+	btn.classList.toggle("active", scrollSyncEnabled);
+	btn.setAttribute("aria-pressed", String(scrollSyncEnabled));
+}
+
+function toggleScrollSync() {
+	scrollSyncEnabled = !scrollSyncEnabled;
+	applyScrollSyncButton();
+	schedulePersist();
+	if (!scrollSyncEnabled) return;
+	if (htmlView === "preview") {
+		syncMdToPreview();
+	} else {
+		const from = htmlEditor.isFocused() ? htmlEditor : mdEditor;
+		syncScroll(from, from === mdEditor ? htmlEditor : mdEditor);
+	}
+}
+
 function main() {
 	mdEditor = window.ace.edit("markdown");
 	mdEditor.setOptions({ mode: "ace/mode/markdown" });
@@ -688,6 +1061,12 @@ function main() {
 		updateEmptyStates();
 		debouncedFromHtml();
 	});
+
+	if (localStorage.getItem(STORAGE_KEYS.scrollSync) === "0") {
+		scrollSyncEnabled = false;
+	}
+	applyScrollSyncButton();
+	setupScrollSync();
 
 	attachHtmlRichPasteHandler(htmlEditor);
 
@@ -754,6 +1133,10 @@ function main() {
 	});
 
 	document.getElementById("theme-toggle").addEventListener("click", cycleTheme);
+
+	document
+		.getElementById("scroll-sync-toggle")
+		.addEventListener("click", toggleScrollSync);
 
 	document
 		.getElementById("view-html-source")
