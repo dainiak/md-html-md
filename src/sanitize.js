@@ -8,12 +8,18 @@ export const DEFAULT_CLEANUP_OPTIONS = {
 
 export const CLEANUP_OPTION_KEYS = Object.keys(DEFAULT_CLEANUP_OPTIONS);
 
+const URL_ATTRS = ["href", "src", "xlink:href", "formaction", "action"];
+const DANGEROUS_URL = /^\s*(?:javascript|vbscript|data):/i;
+const SAFE_DATA_URL = /^\s*data:image\/(?:png|jpe?g|gif|webp|svg\+xml);/i;
+
 export function sanitizeHtml(html, opts, deps = {}) {
 	const Parser =
 		deps.DOMParser || (typeof window !== "undefined" ? window.DOMParser : null);
 	if (!Parser || !html) return html;
 
 	const doc = new Parser().parseFromString(html, "text/html");
+
+	stripActiveContent(doc);
 
 	if (opts.stripWordJunk) stripWordJunk(doc);
 	if (opts.removeImages) removeImages(doc);
@@ -26,6 +32,27 @@ export function sanitizeHtml(html, opts, deps = {}) {
 
 function allElements(root) {
 	return Array.from(root.getElementsByTagName("*"));
+}
+
+function stripActiveContent(doc) {
+	for (const el of doc.querySelectorAll("script,noscript,object,embed")) {
+		el.remove();
+	}
+	for (const el of allElements(doc)) {
+		for (const attr of Array.from(el.attributes)) {
+			const name = attr.name.toLowerCase();
+			if (name.startsWith("on")) {
+				el.removeAttribute(attr.name);
+				continue;
+			}
+			if (URL_ATTRS.includes(name)) {
+				const value = attr.value || "";
+				if (DANGEROUS_URL.test(value) && !SAFE_DATA_URL.test(value)) {
+					el.removeAttribute(attr.name);
+				}
+			}
+		}
+	}
 }
 
 function stripWordJunk(doc) {
@@ -82,8 +109,7 @@ function stripWordJunk(doc) {
 				n === "xmlns" ||
 				n.startsWith("o:") ||
 				n.startsWith("w:") ||
-				n.startsWith("m:") ||
-				n === "lang"
+				n.startsWith("m:")
 			) {
 				el.removeAttribute(n);
 			}
@@ -132,6 +158,6 @@ function dropEmptyParagraphs(doc) {
 function isEmpty(el) {
 	if (el.querySelector("img,picture,svg,video,audio,iframe,input,br"))
 		return false;
-	const text = (el.textContent || "").replace(/ /g, "").trim();
+	const text = (el.textContent || "").replace(/ /g, "").trim();
 	return text === "";
 }

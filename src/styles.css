@@ -7,12 +7,59 @@ body {
 .editor {
 	border: 1px solid #6c757d;
 	border-radius: 4px;
-	overflow-y: auto;
-	scrollbar-width: thin;
+	overflow: hidden;
 	flex: 1;
+	min-height: 0;
 }
 
-.copy-btn {
+.editor-wrap {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.empty-state {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1.5rem;
+	background: var(--bs-body-bg);
+	border: 1px dashed var(--bs-border-color);
+	border-radius: 4px;
+	pointer-events: none;
+	z-index: 2;
+}
+
+.empty-state[hidden] {
+	display: none;
+}
+
+.empty-state .empty-card {
+	max-width: 32ch;
+	pointer-events: auto;
+}
+
+.empty-state .empty-icon {
+	font-size: 2rem;
+	color: var(--bs-secondary-color);
+}
+
+[data-bs-theme="dark"] .empty-state {
+	border-color: #495057;
+}
+
+iframe.editor {
+	background: var(--bs-body-bg);
+}
+
+.copy-btn,
+.download-btn,
+#regen-from-md,
+#regen-from-html {
 	width: 28px;
 	height: 28px;
 	display: inline-flex;
@@ -39,4 +86,94 @@ body {
 
 [data-bs-theme="dark"] .editor {
 	border-color: #495057;
+}
+
+#sharing-link.disabled {
+	opacity: 0.5;
+	pointer-events: none;
+}
+
+#panes {
+	display: flex;
+	gap: 0;
+	min-height: 0;
+}
+
+.pane-markdown,
+.pane-html {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+@media (min-width: 768px) {
+	.pane-markdown {
+		flex: 0 0 auto;
+		width: var(--md-pane-width, 50%);
+	}
+	.pane-html {
+		flex: 1 1 0;
+	}
+	.pane-resizer {
+		flex: 0 0 10px;
+		cursor: col-resize;
+		position: relative;
+		align-self: stretch;
+		user-select: none;
+		touch-action: none;
+	}
+	.pane-resizer::before {
+		content: "";
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 4px;
+		width: 2px;
+		background: var(--bs-border-color);
+		border-radius: 1px;
+		transition: background 0.15s;
+	}
+	.pane-resizer:hover::before,
+	.pane-resizer.dragging::before {
+		background: var(--bs-primary);
+		width: 3px;
+		left: 3.5px;
+	}
+}
+
+body.resizing-panes,
+body.resizing-panes * {
+	/* biome-ignore lint/complexity/noImportantStyles: must beat per-element cursor/user-select during drag */
+	cursor: col-resize !important;
+	/* biome-ignore lint/complexity/noImportantStyles: must beat per-element cursor/user-select during drag */
+	user-select: none !important;
+}
+
+@media (max-width: 767.98px) {
+	.pane-resizer {
+		display: none;
+	}
+	.pane-markdown,
+	.pane-html {
+		width: 100%;
+		flex: 0 0 100%;
+	}
+	#panes .pane-markdown,
+	#panes .pane-html {
+		/* biome-ignore lint/complexity/noImportantStyles: overrides Bootstrap d-flex !important utility */
+		display: none !important;
+	}
+	#panes.show-markdown .pane-markdown,
+	#panes.show-html .pane-html {
+		/* biome-ignore lint/complexity/noImportantStyles: overrides Bootstrap d-flex !important utility */
+		display: flex !important;
+		width: 100%;
+		max-width: 100%;
+		flex: 0 0 100%;
+	}
+}
+
+#mobile-tabs .nav-link {
+	padding: 0.25rem 0.75rem;
 }

@@ -11,7 +11,8 @@ export const DEFAULT_OPTIONS = {
 
 export const OPTION_KEYS = Object.keys(DEFAULT_OPTIONS);
 
-export function buildConverters(options, { markdownit, TurndownService }) {
+export function buildConverters(options, deps) {
+	const { markdownit, TurndownService, gfm } = deps;
 	const opts = { ...DEFAULT_OPTIONS, ...options };
 
 	const mdRenderer = markdownit({
@@ -32,6 +33,10 @@ export function buildConverters(options, { markdownit, TurndownService }) {
 		strongDelimiter: "**",
 		linkStyle: "inlined",
 	});
+
+	if (gfm) {
+		turndownService.use(gfm);
+	}
 
 	return { mdRenderer, turndownService };
 }

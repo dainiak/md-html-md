@@ -1,9 +1,10 @@
 import markdownit from "markdown-it";
 import TurndownService from "turndown";
-import { buildConverters } from "./converters.js";
-import { sanitizeHtml } from "./sanitize.js";
+import * as gfm from "turndown-plugin-gfm";
+import { buildConverters, OPTION_KEYS } from "./converters.js";
+import { CLEANUP_OPTION_KEYS, sanitizeHtml } from "./sanitize.js";
 
-const OPTION_ID_MAP = {
+const KEY_TO_ID = {
 	html: "opt-html",
 	linkify: "opt-linkify",
 	typographer: "opt-typographer",
@@ -19,10 +20,38 @@ const OPTION_ID_MAP = {
 	dropEmptyParagraphs: "opt-drop-empty-p",
 };
 
-let mdEditor, htmlEditor;
-let mdRenderer, turndownService;
+const OPTION_ID_MAP = Object.fromEntries(
+	[...OPTION_KEYS, ...CLEANUP_OPTION_KEYS].map((key) => {
+		const id = KEY_TO_ID[key];
+		if (!id) {
+			throw new Error(`Missing DOM id mapping for option "${key}"`);
+		}
+		return [key, id];
+	}),
+);
+
+const STORAGE_KEYS = {
+	markdown: "md-html-md.markdown",
+	html: "md-html-md.html",
+	lastEdited: "md-html-md.lastEdited",
+	options: "md-html-md.options",
+	theme: "md-html-md.theme",
+	htmlView: "md-html-md.htmlView",
+	mobilePane: "md-html-md.mobilePane",
+};
+
+const MAX_SHARE_URL_LENGTH = 16384;
+const PANE_MIN_WIDTH = 120;
+const STORAGE_KEY_PANE_WIDTH = "md-html-md.paneWidthPct";
+
+let mdEditor;
+let htmlEditor;
+let mdRenderer;
+let turndownService;
 let suppressChangeHandler = false;
 let lastEdited = "markdown";
+let htmlView = "source";
+let themeMode = "auto";
 
 const SAMPLE_MARKDOWN = [
 	"# Markdown ⇄ HTML",
@@ -34,6 +63,11 @@ const SAMPLE_MARKDOWN = [
 	'- Use the "Paste rich text" button to pull formatted clipboard content.',
 	"- Tweak conversion options below the toolbar.",
 	"",
+	"| Feature | Supported |",
+	"| ------- | --------- |",
+	"| Tables  | yes       |",
+	"| Tasks   | yes       |",
+	"",
 	"```js",
 	'console.log("Hello, world!");',
 	"```",
@@ -44,10 +78,23 @@ const SAMPLE_MARKDOWN = [
 
 function debounce(fn, delay) {
 	let timer;
-	return (...args) => {
+	const wrapped = (...args) => {
 		clearTimeout(timer);
-		timer = setTimeout(() => fn.apply(null, args), delay);
+		timer = setTimeout(() => {
+			timer = undefined;
+			fn.apply(null, args);
+		}, delay);
 	};
+	wrapped.cancel = () => {
+		clearTimeout(timer);
+		timer = undefined;
+	};
+	wrapped.flush = (...args) => {
+		clearTimeout(timer);
+		timer = undefined;
+		fn.apply(null, args);
+	};
+	return wrapped;
 }
 
 function getOptions() {
@@ -75,33 +122,58 @@ function rebuildConverters() {
 	({ mdRenderer, turndownService } = buildConverters(opts, {
 		markdownit,
 		TurndownService,
+		gfm: gfm.gfm,
 	}));
 }
 
 function setEditorValue(editor, value) {
+	const session = editor.getSession();
+	if (session.getValue() === value) return;
 	suppressChangeHandler = true;
 	const cursor = editor.getCursorPosition();
-	editor.getSession().setValue(value);
+	session.setValue(value, -1);
 	editor.moveCursorToPosition(cursor);
 	editor.clearSelection();
 	suppressChangeHandler = false;
 }
 
 function renderMarkdownToHtml() {
+	debouncedFromHtml.cancel();
 	const md = mdEditor.getSession().getValue();
 	const html = mdRenderer.render(md);
 	setEditorValue(htmlEditor, html);
-	persist();
+	updatePreview();
+	schedulePersist();
 	updateSharingLink();
+	updateEmptyStates();
 }
 
 function renderHtmlToMarkdown() {
+	debouncedFromMd.cancel();
 	const html = htmlEditor.getSession().getValue();
 	const cleaned = sanitizeHtml(html, getOptions());
 	const md = turndownService.turndown(cleaned);
 	setEditorValue(mdEditor, md);
-	persist();
+	updatePreview();
+	schedulePersist();
 	updateSharingLink();
+	updateEmptyStates();
+}
+
+function updateEmptyStates() {
+	const mdEmpty = mdEditor.getSession().getValue() === "";
+	const htmlEmpty = htmlEditor.getSession().getValue() === "";
+	const bothEmpty = mdEmpty && htmlEmpty;
+	const mdOverlay = document.querySelector(
+		'.empty-state[data-pane="markdown"]',
+	);
+	const htmlOverlay = document.querySelector('.empty-state[data-pane="html"]');
+	if (mdOverlay) mdOverlay.hidden = !bothEmpty;
+	if (htmlOverlay) htmlOverlay.hidden = !bothEmpty;
+	const regenMd = document.getElementById("regen-from-md");
+	const regenHtml = document.getElementById("regen-from-html");
+	if (regenMd) regenMd.hidden = mdEmpty;
+	if (regenHtml) regenHtml.hidden = htmlEmpty;
 }
 
 function reconvertFromLastEdited() {
@@ -112,17 +184,21 @@ function reconvertFromLastEdited() {
 const debouncedFromMd = debounce(renderMarkdownToHtml, 250);
 const debouncedFromHtml = debounce(renderHtmlToMarkdown, 250);
 
-function persist() {
+function persistNow() {
 	try {
 		localStorage.setItem(
-			"md-html-md.markdown",
+			STORAGE_KEYS.markdown,
 			mdEditor.getSession().getValue(),
 		);
-		localStorage.setItem("md-html-md.html", htmlEditor.getSession().getValue());
-		localStorage.setItem("md-html-md.lastEdited", lastEdited);
-		localStorage.setItem("md-html-md.options", JSON.stringify(getOptions()));
+		localStorage.setItem(STORAGE_KEYS.html, htmlEditor.getSession().getValue());
+		localStorage.setItem(STORAGE_KEYS.lastEdited, lastEdited);
+		localStorage.setItem(STORAGE_KEYS.options, JSON.stringify(getOptions()));
+		localStorage.setItem(STORAGE_KEYS.theme, themeMode);
+		localStorage.setItem(STORAGE_KEYS.htmlView, htmlView);
 	} catch (_) {}
 }
+
+const schedulePersist = debounce(persistNow, 1000);
 
 function encodeShareState(state) {
 	const json = JSON.stringify(state);
@@ -153,28 +229,117 @@ function updateSharingLink() {
 	if (lastEdited === "html") state.html = htmlEditor.getSession().getValue();
 	const hash = encodeShareState(state);
 	const baseURL = window.location.href.split("#")[0];
-	document.getElementById("sharing-link").href = `${baseURL}#${hash}`;
+	const href = `${baseURL}#${hash}`;
+	const link = document.getElementById("sharing-link");
+	const copyBtn = document.getElementById("copy-link");
+	if (href.length > MAX_SHARE_URL_LENGTH) {
+		link.classList.add("disabled");
+		link.removeAttribute("href");
+		link.title = `Content too large to share via URL (${href.length} chars > ${MAX_SHARE_URL_LENGTH}). Copy/download instead.`;
+		copyBtn.disabled = true;
+	} else {
+		link.classList.remove("disabled");
+		link.href = href;
+		link.title = "Permalink to current view";
+		copyBtn.disabled = false;
+	}
+}
+
+function updatePreview() {
+	if (htmlView !== "preview") return;
+	const iframe = document.getElementById("html-preview");
+	const cleaned = sanitizeHtml(htmlEditor.getSession().getValue(), {
+		stripWordJunk: true,
+		removeImages: false,
+		stripInlineStyles: false,
+		stripClassId: false,
+		dropEmptyParagraphs: false,
+	});
+	const dark =
+		document.body.getAttribute("data-bs-theme") === "dark" ? "dark" : "light";
+	const doc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
+body{font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:1rem;color:${dark === "dark" ? "#e9ecef" : "#212529"};background:${dark === "dark" ? "#212529" : "#fff"};}
+img,video{max-width:100%;}
+table{border-collapse:collapse;}
+th,td{border:1px solid #888;padding:.25rem .5rem;}
+pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}
+pre{background:${dark === "dark" ? "#2b2f33" : "#f6f8fa"};padding:.75rem;border-radius:6px;overflow:auto;}
+blockquote{border-left:4px solid #888;margin:0;padding:.25rem 1rem;color:${dark === "dark" ? "#adb5bd" : "#6c757d"};}
+</style></head><body>${cleaned}</body></html>`;
+	iframe.srcdoc = doc;
+}
+
+function setHtmlView(view) {
+	htmlView = view === "preview" ? "preview" : "source";
+	const source = document.getElementById("html");
+	const preview = document.getElementById("html-preview");
+	const sourceBtn = document.getElementById("view-html-source");
+	const previewBtn = document.getElementById("view-html-preview");
+	if (htmlView === "preview") {
+		source.classList.add("d-none");
+		preview.classList.remove("d-none");
+		sourceBtn.classList.remove("active");
+		previewBtn.classList.add("active");
+		updatePreview();
+	} else {
+		preview.classList.add("d-none");
+		source.classList.remove("d-none");
+		previewBtn.classList.remove("active");
+		sourceBtn.classList.add("active");
+	}
+	schedulePersist();
+}
+
+function showToast(message, variant = "danger") {
+	const container = document.getElementById("toast-container");
+	const el = document.createElement("div");
+	el.className = `toast align-items-center text-bg-${variant} border-0 show`;
+	el.setAttribute("role", "alert");
+	el.innerHTML = `
+		<div class="d-flex">
+			<div class="toast-body"></div>
+			<button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close"></button>
+		</div>`;
+	el.querySelector(".toast-body").textContent = message;
+	el.querySelector(".btn-close").addEventListener("click", () => el.remove());
+	container.appendChild(el);
+	setTimeout(() => el.remove(), 5000);
 }
 
 async function copyText(text, button) {
 	try {
 		await navigator.clipboard.writeText(text);
-		button.classList.add("copied");
-		const icon = button.querySelector("i");
-		const originalClass = icon.className;
-		icon.className = "fa-solid fa-check";
-		setTimeout(() => {
-			button.classList.remove("copied");
-			icon.className = originalClass;
-		}, 1500);
+		if (button) {
+			button.classList.add("copied");
+			const icon = button.querySelector("i");
+			const originalClass = icon ? icon.className : null;
+			if (icon) icon.className = "fa-solid fa-check";
+			setTimeout(() => {
+				button.classList.remove("copied");
+				if (icon && originalClass) icon.className = originalClass;
+			}, 1500);
+		}
 	} catch (e) {
 		console.error("Clipboard write failed:", e);
+		showToast(`Could not write to clipboard: ${e.message}`);
 	}
+}
+
+function downloadAs(filename, mime, text) {
+	const blob = new Blob([text], { type: mime });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = filename;
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	URL.revokeObjectURL(url);
 }
 
 async function pasteRichTextFromClipboard() {
 	if (!navigator.clipboard?.read) {
-		alert(
+		showToast(
 			"Your browser does not support reading rich text from the clipboard.",
 		);
 		return;
@@ -204,11 +369,33 @@ async function pasteRichTextFromClipboard() {
 		}
 	} catch (e) {
 		console.error("Clipboard read failed:", e);
-		alert(`Could not read clipboard: ${e.message}`);
+		showToast(`Could not read clipboard: ${e.message}`);
 	}
 }
 
-function attachRichPasteHandler(editor, side) {
+async function pastePlainTextToMd() {
+	if (!navigator.clipboard?.readText) {
+		showToast("Your browser does not support reading from the clipboard.");
+		return;
+	}
+	try {
+		const text = await navigator.clipboard.readText();
+		lastEdited = "markdown";
+		mdEditor.getSession().setValue(text);
+		mdEditor.focus();
+	} catch (e) {
+		console.error("Clipboard read failed:", e);
+		showToast(`Could not read clipboard: ${e.message}`);
+	}
+}
+
+function loadSample() {
+	lastEdited = "markdown";
+	mdEditor.getSession().setValue(SAMPLE_MARKDOWN);
+	mdEditor.focus();
+}
+
+function attachHtmlRichPasteHandler(editor) {
 	editor.container.addEventListener(
 		"paste",
 		(e) => {
@@ -217,22 +404,146 @@ function attachRichPasteHandler(editor, side) {
 			e.preventDefault();
 			e.stopPropagation();
 			const cleaned = sanitizeHtml(html, getOptions());
-			const insertion =
-				side === "markdown" ? turndownService.turndown(cleaned) : cleaned;
 			editor.session.replace(editor.getSelectionRange(), "");
-			editor.session.insert(editor.getCursorPosition(), insertion);
+			editor.session.insert(editor.getCursorPosition(), cleaned);
 			editor.focus();
 		},
 		true,
 	);
 }
 
-function applyTheme(isDark) {
-	document.body.setAttribute("data-bs-theme", isDark ? "dark" : "light");
+function resolveTheme() {
+	if (themeMode === "dark") return "dark";
+	if (themeMode === "light") return "light";
+	return window.matchMedia("(prefers-color-scheme: dark)").matches
+		? "dark"
+		: "light";
+}
+
+function applyTheme() {
+	const resolved = resolveTheme();
+	const isDark = resolved === "dark";
+	document.body.setAttribute("data-bs-theme", resolved);
 	const themeName = `ace/theme/${isDark ? "twilight" : "chrome"}`;
 	for (const editor of [mdEditor, htmlEditor]) {
 		if (editor) editor.setOption("theme", themeName);
 	}
+	const icon = document.getElementById("theme-icon");
+	if (icon) {
+		const map = {
+			light: "fa-solid fa-sun",
+			dark: "fa-solid fa-moon",
+			auto: "fa-solid fa-circle-half-stroke",
+		};
+		icon.className = map[themeMode];
+	}
+	updatePreview();
+}
+
+function cycleTheme() {
+	themeMode =
+		themeMode === "auto" ? "light" : themeMode === "light" ? "dark" : "auto";
+	applyTheme();
+	schedulePersist();
+}
+
+function clampPanePct(pct) {
+	const panes = document.getElementById("panes");
+	const total = panes.clientWidth;
+	if (total <= 0) return pct;
+	const minPct = (PANE_MIN_WIDTH / total) * 100;
+	const maxPct = 100 - minPct;
+	return Math.max(minPct, Math.min(maxPct, pct));
+}
+
+function setPaneWidthPct(pct, { persist = true } = {}) {
+	const panes = document.getElementById("panes");
+	const clamped = clampPanePct(pct);
+	panes.style.setProperty("--md-pane-width", `${clamped}%`);
+	mdEditor?.resize();
+	htmlEditor?.resize();
+	if (persist) {
+		try {
+			localStorage.setItem(STORAGE_KEY_PANE_WIDTH, String(clamped));
+		} catch (_) {}
+	}
+}
+
+function attachPaneResizer() {
+	const handle = document.getElementById("pane-resizer");
+	const panes = document.getElementById("panes");
+	if (!handle || !panes) return;
+
+	let pointerId = null;
+
+	const onMove = (e) => {
+		if (e.pointerId !== pointerId) return;
+		const rect = panes.getBoundingClientRect();
+		const pct = ((e.clientX - rect.left) / rect.width) * 100;
+		setPaneWidthPct(pct, { persist: false });
+	};
+
+	const onUp = (e) => {
+		if (e.pointerId !== pointerId) return;
+		try {
+			handle.releasePointerCapture(pointerId);
+		} catch (_) {}
+		pointerId = null;
+		handle.classList.remove("dragging");
+		document.body.classList.remove("resizing-panes");
+		const current = panes.style.getPropertyValue("--md-pane-width");
+		const pct = parseFloat(current);
+		if (!Number.isNaN(pct)) setPaneWidthPct(pct);
+	};
+
+	handle.addEventListener("pointerdown", (e) => {
+		if (e.button !== 0) return;
+		pointerId = e.pointerId;
+		handle.setPointerCapture(pointerId);
+		handle.classList.add("dragging");
+		document.body.classList.add("resizing-panes");
+		e.preventDefault();
+	});
+	handle.addEventListener("pointermove", onMove);
+	handle.addEventListener("pointerup", onUp);
+	handle.addEventListener("pointercancel", onUp);
+
+	handle.addEventListener("dblclick", () => setPaneWidthPct(50));
+
+	handle.addEventListener("keydown", (e) => {
+		if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+		e.preventDefault();
+		const current = parseFloat(
+			panes.style.getPropertyValue("--md-pane-width") || "50",
+		);
+		const step = e.shiftKey ? 5 : 1;
+		setPaneWidthPct(current + (e.key === "ArrowLeft" ? -step : step));
+	});
+
+	window.addEventListener("resize", () => {
+		const current = parseFloat(
+			panes.style.getPropertyValue("--md-pane-width") || "50",
+		);
+		setPaneWidthPct(current, { persist: false });
+	});
+}
+
+function restorePaneWidth() {
+	const stored = parseFloat(localStorage.getItem(STORAGE_KEY_PANE_WIDTH));
+	const pct = Number.isFinite(stored) ? stored : 50;
+	setPaneWidthPct(pct, { persist: false });
+}
+
+function setMobilePane(pane) {
+	const panes = document.getElementById("panes");
+	panes.classList.remove("show-markdown", "show-html");
+	panes.classList.add(`show-${pane}`);
+	for (const btn of document.querySelectorAll("#mobile-tabs .nav-link")) {
+		btn.classList.toggle("active", btn.dataset.mobilePane === pane);
+	}
+	try {
+		localStorage.setItem(STORAGE_KEYS.mobilePane, pane);
+	} catch (_) {}
 }
 
 function loadFromHashOrStorage() {
@@ -248,7 +559,11 @@ function loadFromHashOrStorage() {
 			} else if (state.md != null) {
 				mdEditor.getSession().setValue(state.md);
 			}
-			window.location.hash = "";
+			history.replaceState(
+				null,
+				"",
+				window.location.pathname + window.location.search,
+			);
 			return;
 		} catch (e) {
 			console.error("Failed to load share state:", e);
@@ -256,14 +571,14 @@ function loadFromHashOrStorage() {
 	}
 
 	try {
-		const storedOpts = JSON.parse(localStorage.getItem("md-html-md.options"));
+		const storedOpts = JSON.parse(localStorage.getItem(STORAGE_KEYS.options));
 		if (storedOpts) setOptions(storedOpts);
 	} catch (_) {}
 	rebuildConverters();
 
-	const storedLastEdited = localStorage.getItem("md-html-md.lastEdited");
-	const storedMd = localStorage.getItem("md-html-md.markdown");
-	const storedHtml = localStorage.getItem("md-html-md.html");
+	const storedLastEdited = localStorage.getItem(STORAGE_KEYS.lastEdited);
+	const storedMd = localStorage.getItem(STORAGE_KEYS.markdown);
+	const storedHtml = localStorage.getItem(STORAGE_KEYS.html);
 
 	if (storedMd != null || storedHtml != null) {
 		lastEdited = storedLastEdited === "html" ? "html" : "markdown";
@@ -274,7 +589,46 @@ function loadFromHashOrStorage() {
 		}
 	} else {
 		lastEdited = "markdown";
-		mdEditor.getSession().setValue(SAMPLE_MARKDOWN);
+	}
+}
+
+function isMacLike() {
+	return /(Mac|iPhone|iPad)/i.test(navigator.platform || navigator.userAgent);
+}
+
+function attachKeyboardShortcuts() {
+	const mod = isMacLike() ? "metaKey" : "ctrlKey";
+	window.addEventListener("keydown", (e) => {
+		if (!e[mod]) return;
+		const key = e.key.toLowerCase();
+		if (e.shiftKey && key === "v") {
+			e.preventDefault();
+			pasteRichTextFromClipboard();
+		} else if (e.shiftKey && key === "l") {
+			e.preventDefault();
+			const link = document.getElementById("sharing-link").href;
+			if (link) copyText(link, document.getElementById("copy-link"));
+		} else if (!e.shiftKey && key === "s") {
+			e.preventDefault();
+			const target = lastEdited === "html" ? "html" : "markdown";
+			triggerDownload(target);
+		}
+	});
+}
+
+function triggerDownload(target) {
+	if (target === "html") {
+		downloadAs(
+			"document.html",
+			"text/html;charset=utf-8",
+			htmlEditor.getSession().getValue(),
+		);
+	} else {
+		downloadAs(
+			"document.md",
+			"text/markdown;charset=utf-8",
+			mdEditor.getSession().getValue(),
+		);
 	}
 }
 
@@ -284,9 +638,19 @@ function main() {
 	htmlEditor = window.ace.edit("html");
 	htmlEditor.setOptions({ mode: "ace/mode/html" });
 
+	const storedTheme = localStorage.getItem(STORAGE_KEYS.theme);
+	if (
+		storedTheme === "light" ||
+		storedTheme === "dark" ||
+		storedTheme === "auto"
+	) {
+		themeMode = storedTheme;
+	}
 	const darkModeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-	applyTheme(darkModeQuery.matches);
-	darkModeQuery.addEventListener("change", (e) => applyTheme(e.matches));
+	applyTheme();
+	darkModeQuery.addEventListener("change", () => {
+		if (themeMode === "auto") applyTheme();
+	});
 
 	const editorOptions = {
 		wrap: true,
@@ -306,19 +670,26 @@ function main() {
 	rebuildConverters();
 	loadFromHashOrStorage();
 
+	const storedView = localStorage.getItem(STORAGE_KEYS.htmlView);
+	if (storedView === "preview") setHtmlView("preview");
+
+	const storedPane = localStorage.getItem(STORAGE_KEYS.mobilePane);
+	setMobilePane(storedPane === "html" ? "html" : "markdown");
+
 	mdEditor.getSession().on("change", () => {
 		if (suppressChangeHandler) return;
 		lastEdited = "markdown";
+		updateEmptyStates();
 		debouncedFromMd();
 	});
 	htmlEditor.getSession().on("change", () => {
 		if (suppressChangeHandler) return;
 		lastEdited = "html";
+		updateEmptyStates();
 		debouncedFromHtml();
 	});
 
-	attachRichPasteHandler(mdEditor, "markdown");
-	attachRichPasteHandler(htmlEditor, "html");
+	attachHtmlRichPasteHandler(htmlEditor);
 
 	for (const id of Object.values(OPTION_ID_MAP)) {
 		document.getElementById(id).addEventListener("change", () => {
@@ -331,16 +702,26 @@ function main() {
 		.getElementById("paste-rich")
 		.addEventListener("click", pasteRichTextFromClipboard);
 
-	document.getElementById("swap").addEventListener("click", () => {
-		const md = mdEditor.getSession().getValue();
-		const html = htmlEditor.getSession().getValue();
-		suppressChangeHandler = true;
-		mdEditor.getSession().setValue(html);
-		htmlEditor.getSession().setValue(md);
-		suppressChangeHandler = false;
-		lastEdited = "markdown";
-		debouncedFromMd();
-	});
+	document
+		.getElementById("empty-paste-md")
+		.addEventListener("click", pastePlainTextToMd);
+	document
+		.getElementById("empty-paste-html")
+		.addEventListener("click", pasteRichTextFromClipboard);
+	document
+		.getElementById("empty-try-sample")
+		.addEventListener("click", loadSample);
+
+	for (const overlay of document.querySelectorAll(".empty-state")) {
+		overlay.addEventListener("keydown", (e) => {
+			if (e.key !== "Escape") return;
+			e.preventDefault();
+			const pane = overlay.dataset.pane;
+			const editor = pane === "html" ? htmlEditor : mdEditor;
+			overlay.hidden = true;
+			editor.focus();
+		});
+	}
 
 	document.getElementById("regen-from-md").addEventListener("click", () => {
 		lastEdited = "markdown";
@@ -353,18 +734,33 @@ function main() {
 	});
 
 	document.getElementById("clear").addEventListener("click", () => {
+		debouncedFromMd.cancel();
+		debouncedFromHtml.cancel();
 		suppressChangeHandler = true;
-		mdEditor.getSession().setValue("");
-		htmlEditor.getSession().setValue("");
+		mdEditor.getSession().setValue("", -1);
+		htmlEditor.getSession().setValue("", -1);
 		suppressChangeHandler = false;
-		persist();
+		lastEdited = "markdown";
+		updatePreview();
+		schedulePersist();
 		updateSharingLink();
+		updateEmptyStates();
 	});
 
 	document.getElementById("copy-link").addEventListener("click", (e) => {
 		const link = document.getElementById("sharing-link").href;
+		if (!link) return;
 		copyText(link, e.currentTarget);
 	});
+
+	document.getElementById("theme-toggle").addEventListener("click", cycleTheme);
+
+	document
+		.getElementById("view-html-source")
+		.addEventListener("click", () => setHtmlView("source"));
+	document
+		.getElementById("view-html-preview")
+		.addEventListener("click", () => setHtmlView("preview"));
 
 	for (const btn of document.querySelectorAll(".copy-btn")) {
 		btn.addEventListener("click", () => {
@@ -374,7 +770,24 @@ function main() {
 		});
 	}
 
+	for (const btn of document.querySelectorAll(".download-btn")) {
+		btn.addEventListener("click", () => triggerDownload(btn.dataset.target));
+	}
+
+	for (const btn of document.querySelectorAll("#mobile-tabs .nav-link")) {
+		btn.addEventListener("click", () => setMobilePane(btn.dataset.mobilePane));
+	}
+
+	attachKeyboardShortcuts();
+	attachPaneResizer();
+	restorePaneWidth();
+
+	window.addEventListener("beforeunload", () => {
+		schedulePersist.flush();
+	});
+
 	reconvertFromLastEdited();
+	updateEmptyStates();
 }
 
 main();

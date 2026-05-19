@@ -24,21 +24,24 @@
         </h5>
 
         <div class="btn-group btn-group-sm" role="group" aria-label="Quick actions">
-            <button id="paste-rich" class="btn btn-outline-primary" title="Read rich text from clipboard and put it in the HTML pane">
+            <button id="paste-rich" class="btn btn-outline-primary" title="Read rich text from clipboard (Ctrl/⌘+Shift+V)">
                 <i class="fa-regular fa-clipboard"></i> Paste rich text
             </button>
-            <button id="swap" class="btn btn-outline-secondary" title="Swap panes">
-                <i class="fa-solid fa-right-left"></i>
-            </button>
-            <button id="clear" class="btn btn-outline-secondary" title="Clear both panes">
+            <button id="clear" class="btn btn-outline-secondary" title="Clear both panes" aria-label="Clear both panes">
                 <i class="fa-regular fa-trash-can"></i>
+            </button>
+        </div>
+
+        <div class="btn-group btn-group-sm" role="group" aria-label="Theme">
+            <button id="theme-toggle" class="btn btn-outline-secondary" title="Toggle theme (light / dark / auto)" aria-label="Toggle theme">
+                <i id="theme-icon" class="fa-solid fa-circle-half-stroke"></i>
             </button>
         </div>
 
         <a id="sharing-link" href="#" class="btn btn-sm btn-outline-secondary" title="Permalink to current view">
             <i class="fa-solid fa-link"></i> Link
         </a>
-        <button id="copy-link" class="btn btn-sm btn-outline-secondary" title="Copy permalink">
+        <button id="copy-link" class="btn btn-sm btn-outline-secondary" title="Copy permalink (Ctrl/⌘+Shift+L)" aria-label="Copy permalink">
             <i id="copy-icon" class="fa-regular fa-clipboard"></i>
             <i id="copied-icon" class="fa-solid fa-check d-none"></i>
         </button>
@@ -70,7 +73,7 @@
             </fieldset>
 
             <fieldset class="border rounded px-3 py-2">
-                <legend class="float-none w-auto px-1 small text-secondary">Cleanup</legend>
+                <legend class="float-none w-auto px-1 small text-secondary" title="Applied to HTML→Markdown output. The HTML pane itself is not modified.">Cleanup <i class="fa-regular fa-circle-question text-muted"></i></legend>
                 <div class="d-flex flex-wrap gap-3">
                     <div class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" id="opt-strip-word" checked>
@@ -132,33 +135,90 @@
         </div>
     </details>
 
-    <div class="row gx-2 flex-fill" style="min-height: 0;">
-        <div class="col-md-6 d-flex flex-column" style="min-height: 0;">
-            <div class="d-flex align-items-center mb-1">
-                <strong class="me-auto"><i class="fa-brands fa-markdown me-1"></i>Markdown</strong>
-                <button id="regen-from-md" class="btn btn-sm btn-link text-decoration-none p-0 me-2" title="Regenerate HTML from this Markdown">
+    <ul class="nav nav-tabs d-md-none small" role="tablist" id="mobile-tabs">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link active" data-mobile-pane="markdown" type="button" role="tab">
+                <i class="fa-brands fa-markdown me-1"></i>Markdown
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" data-mobile-pane="html" type="button" role="tab">
+                <i class="fa-brands fa-html5 me-1"></i>HTML
+            </button>
+        </li>
+    </ul>
+
+    <div class="flex-fill" id="panes">
+        <div class="pane-markdown">
+            <div class="d-flex align-items-center mb-1 gap-2">
+                <strong class="me-auto d-none d-md-inline"><i class="fa-brands fa-markdown me-1"></i>Markdown</strong>
+                <button id="regen-from-md" class="btn btn-sm btn-link text-decoration-none p-0" title="Regenerate HTML from this Markdown" aria-label="Regenerate HTML from this Markdown">
                     <i class="fa-solid fa-arrow-right"></i>
                 </button>
-                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="markdown" title="Copy Markdown">
+                <button class="btn btn-sm btn-link text-decoration-none p-0 download-btn" data-target="markdown" title="Download as .md" aria-label="Download Markdown">
+                    <i class="fa-solid fa-download"></i>
+                </button>
+                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="markdown" title="Copy Markdown" aria-label="Copy Markdown">
                     <i class="fa-regular fa-clipboard"></i>
                 </button>
             </div>
-            <div id="markdown" class="editor"></div>
+            <div class="editor-wrap">
+                <div id="markdown" class="editor"></div>
+                <div class="empty-state" data-pane="markdown" hidden>
+                    <div class="empty-card text-center" role="region" aria-label="Markdown editor empty state">
+                        <div class="empty-icon mb-2"><i class="fa-brands fa-markdown"></i></div>
+                        <h6 class="mb-1">Write or paste Markdown</h6>
+                        <p class="text-secondary small mb-3">Renders to HTML on the right →</p>
+                        <button id="empty-paste-md" type="button" class="btn btn-primary btn-sm">
+                            <i class="fa-regular fa-clipboard me-1"></i>Paste from clipboard
+                        </button>
+                        <div class="small mt-2">
+                            <button id="empty-try-sample" type="button" class="btn btn-link btn-sm p-0">or try a sample</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
-        <div class="col-md-6 d-flex flex-column" style="min-height: 0;">
-            <div class="d-flex align-items-center mb-1">
-                <strong class="me-auto"><i class="fa-brands fa-html5 me-1"></i>HTML</strong>
-                <button id="regen-from-html" class="btn btn-sm btn-link text-decoration-none p-0 me-2" title="Regenerate Markdown from this HTML">
+        <div id="pane-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panes" tabindex="0"></div>
+        <div class="pane-html">
+            <div class="d-flex align-items-center mb-1 gap-2 flex-wrap">
+                <div class="btn-group btn-group-sm me-auto" role="group" aria-label="HTML view">
+                    <button id="view-html-source" type="button" class="btn btn-outline-secondary active" data-view="source">
+                        <i class="fa-brands fa-html5 me-1"></i>Source
+                    </button>
+                    <button id="view-html-preview" type="button" class="btn btn-outline-secondary" data-view="preview">
+                        <i class="fa-solid fa-eye me-1"></i>Preview
+                    </button>
+                </div>
+                <button id="regen-from-html" class="btn btn-sm btn-link text-decoration-none p-0" title="Regenerate Markdown from this HTML" aria-label="Regenerate Markdown from this HTML">
                     <i class="fa-solid fa-arrow-left"></i>
                 </button>
-                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="html" title="Copy HTML">
+                <button class="btn btn-sm btn-link text-decoration-none p-0 download-btn" data-target="html" title="Download as .html" aria-label="Download HTML">
+                    <i class="fa-solid fa-download"></i>
+                </button>
+                <button class="btn btn-sm btn-link text-decoration-none p-0 copy-btn" data-target="html" title="Copy HTML" aria-label="Copy HTML">
                     <i class="fa-regular fa-clipboard"></i>
                 </button>
             </div>
-            <div id="html" class="editor"></div>
+            <div class="editor-wrap">
+                <div id="html" class="editor"></div>
+                <iframe id="html-preview" class="editor d-none" sandbox="allow-same-origin" title="Rendered HTML preview"></iframe>
+                <div class="empty-state" data-pane="html" hidden>
+                    <div class="empty-card text-center" role="region" aria-label="HTML editor empty state">
+                        <div class="empty-icon mb-2"><i class="fa-brands fa-html5"></i></div>
+                        <h6 class="mb-1">Paste rich text or HTML</h6>
+                        <p class="text-secondary small mb-3">From Word, Google Docs, web pages — we'll clean it up and convert to Markdown ←</p>
+                        <button id="empty-paste-html" type="button" class="btn btn-primary btn-sm">
+                            <i class="fa-regular fa-clipboard me-1"></i>Paste rich text
+                        </button>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 </div>
+
+<div id="toast-container" class="toast-container position-fixed bottom-0 end-0 p-3" aria-live="polite" aria-atomic="true"></div>
 
 <script type="module" src="./src/loader.js"></script>
 </body>
